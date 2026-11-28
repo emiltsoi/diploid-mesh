@@ -14,6 +14,12 @@ from diploid_mesh.collab_gate.canon import (
     sha256_manifest_v1,
 )
 from diploid_mesh.collab_gate.fold import evaluate_gate, lint_lanes
+from diploid_mesh.collab_gate.lane import (
+    append_event,
+    init_surface,
+    seat_policy_from_seats,
+    verify_backup,
+)
 from diploid_mesh.collab_gate.schema import (
     DEFAULT_SEAT_POLICY,
     SeatPolicy,
@@ -24,6 +30,7 @@ from diploid_mesh.collab_gate.schema import (
 __all__ = [
     "DEFAULT_SEAT_POLICY",
     "SeatPolicy",
+    "append_event",
     "artifact_binding_errors",
     "artifact_digest_binding",
     "binding_equal",
@@ -33,10 +40,13 @@ __all__ = [
     "evaluate_gate",
     "file_digest_binding",
     "file_digest_path_errors",
+    "init_surface",
     "lint_lanes",
+    "seat_policy_from_seats",
     "sha256_file",
     "sha256_hex",
     "sha256_manifest_v1",
     "validate_event",
     "validate_event_structural",
+    "verify_backup",
 ]
