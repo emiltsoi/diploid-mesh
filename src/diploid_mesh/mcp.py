@@ -17,6 +17,15 @@ import httpx
 from mesh_core.threads import is_closed
 
 from diploid_mesh._paths import safe_dir_name
+from diploid_mesh.collab_gate.fold import evaluate_gate, lint_lanes
+from diploid_mesh.collab_gate.lane import (
+    append_event as collab_append_event,
+)
+from diploid_mesh.collab_gate.lane import (
+    seat_policy_from_seats,
+    verify_backup,
+)
+from diploid_mesh.collab_gate.schema import DEFAULT_SEAT_POLICY, parse_z_timestamp, utc_now
 from diploid_mesh.config import DiploidMeshConfig
 from diploid_mesh.core import DiploidMesh
 from diploid_mesh.history import append_event, make_event
@@ -237,6 +246,58 @@ def _tool_result(req_id: Any, text: str, is_error: bool = False) -> dict[str, An
             "isError": is_error,
         },
     }
+
+
+COLLAB_GATE_ROOT_ENV = "COLLAB_GATE_ROOT"
+COLLAB_GATE_BACKUP_ROOT_ENV = "COLLAB_GATE_BACKUP_ROOT"
+COLLAB_GATE_SEATS_ENV = "COLLAB_GATE_SEATS"
+COLLAB_GATE_OPERATOR_SEAT_ENV = "COLLAB_GATE_OPERATOR_SEAT"
+
+
+def _collab_configured_root(arguments: dict[str, Any], key: str, env_name: str, label: str) -> str:
+    value = arguments.get(key) or os.environ.get(env_name)
+    if not value:
+        raise ValueError(f"{label} is required (argument or {env_name})")
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a string")
+    return value
+
+
+def _collab_seat_policy(arguments: dict[str, Any]):
+    seats_value = arguments.get("seats")
+    if seats_value is None:
+        seats_value = os.environ.get(COLLAB_GATE_SEATS_ENV)
+    operator_seat = (
+        arguments.get("operator_seat")
+        or os.environ.get(COLLAB_GATE_OPERATOR_SEAT_ENV)
+        or DEFAULT_SEAT_POLICY.operator_seat
+    )
+    if not seats_value:
+        if operator_seat != DEFAULT_SEAT_POLICY.operator_seat:
+            return seat_policy_from_seats(
+                sorted(DEFAULT_SEAT_POLICY.peer_seats), operator_seat=operator_seat
+            )
+        return DEFAULT_SEAT_POLICY
+    if isinstance(seats_value, str):
+        seats = [item.strip() for item in seats_value.split(",") if item.strip()]
+    elif isinstance(seats_value, list):
+        seats = seats_value
+    else:
+        raise TypeError("seats must be an array of strings or a comma-separated string")
+    return seat_policy_from_seats(seats, operator_seat=operator_seat)
+
+
+def _collab_now(value: Any):
+    if value is None:
+        return utc_now()
+    parsed = parse_z_timestamp(value)
+    if parsed is None:
+        raise ValueError("now must be a UTC ISO-8601 timestamp ending in Z")
+    return parsed
+
+
+def _collab_json_result(req_id: Any, value: dict[str, Any]) -> dict[str, Any]:
+    return _tool_result(req_id, json.dumps(value, ensure_ascii=False, indent=2))
 
 
 class DiploidMeshMcpServer:
@@ -470,6 +531,65 @@ class DiploidMeshMcpServer:
                 },
             },
             {
+                "name": "collab_gate_append",
+                "description": (
+                    "Append one collab-gate event through the canonical lane/mirror/anchor "
+                    "write path. Roots may be explicit or configured through COLLAB_GATE_ROOT "
+                    "and COLLAB_GATE_BACKUP_ROOT."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "event": {"type": "object"},
+                        "root": {"type": "string"},
+                        "backup_root": {"type": "string"},
+                        "now": {"type": "string"},
+                        "seats": {"type": "array", "items": {"type": "string"}},
+                        "operator_seat": {"type": "string"},
+                    },
+                    "required": ["event"],
+                },
+            },
+            {
+                "name": "collab_gate_lint",
+                "description": (
+                    "Lint collab-gate lane evidence without making a satisfaction claim; "
+                    "includes operational backup health."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "root": {"type": "string"},
+                        "backup_root": {"type": "string"},
+                        "gate_id": {"type": "string"},
+                        "now": {"type": "string"},
+                        "seats": {"type": "array", "items": {"type": "string"}},
+                        "operator_seat": {"type": "string"},
+                    },
+                },
+            },
+            {
+                "name": "collab_gate_evaluate",
+                "description": (
+                    "Evaluate one collab-gate declaration for an exact artifact binding "
+                    "and protected transition; includes operational backup health."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "root": {"type": "string"},
+                        "backup_root": {"type": "string"},
+                        "id": {"type": "string"},
+                        "artifact_binding": {"type": "object"},
+                        "transition": {"type": "string"},
+                        "now": {"type": "string"},
+                        "seats": {"type": "array", "items": {"type": "string"}},
+                        "operator_seat": {"type": "string"},
+                    },
+                    "required": ["id", "artifact_binding", "transition"],
+                },
+            },
+            {
                 "name": "mesh_register",
                 "description": "Register this agent in the local mesh vault and optionally the registry.",
                 "inputSchema": {
@@ -689,6 +809,67 @@ class DiploidMeshMcpServer:
                     if hint:
                         out = f"{out}\n\nNote: {hint}"
                     return _tool_result(req_id, out)
+
+                if name == "collab_gate_append":
+                    root = _collab_configured_root(
+                        arguments, "root", COLLAB_GATE_ROOT_ENV, "gate root"
+                    )
+                    backup_root = _collab_configured_root(
+                        arguments,
+                        "backup_root",
+                        COLLAB_GATE_BACKUP_ROOT_ENV,
+                        "backup root",
+                    )
+                    receipt = collab_append_event(
+                        root,
+                        backup_root,
+                        arguments["event"],
+                        seat_policy=_collab_seat_policy(arguments),
+                        now=_collab_now(arguments.get("now")),
+                    )
+                    return _collab_json_result(req_id, receipt)
+
+                if name == "collab_gate_lint":
+                    root = _collab_configured_root(
+                        arguments, "root", COLLAB_GATE_ROOT_ENV, "gate root"
+                    )
+                    backup_root = _collab_configured_root(
+                        arguments,
+                        "backup_root",
+                        COLLAB_GATE_BACKUP_ROOT_ENV,
+                        "backup root",
+                    )
+                    seat_policy = _collab_seat_policy(arguments)
+                    report = lint_lanes(
+                        root,
+                        gate_id=arguments.get("gate_id"),
+                        now=_collab_now(arguments.get("now")),
+                        seat_policy=seat_policy,
+                    )
+                    report["backup"] = verify_backup(root, backup_root, seat_policy=seat_policy)
+                    return _collab_json_result(req_id, report)
+
+                if name == "collab_gate_evaluate":
+                    root = _collab_configured_root(
+                        arguments, "root", COLLAB_GATE_ROOT_ENV, "gate root"
+                    )
+                    backup_root = _collab_configured_root(
+                        arguments,
+                        "backup_root",
+                        COLLAB_GATE_BACKUP_ROOT_ENV,
+                        "backup root",
+                    )
+                    seat_policy = _collab_seat_policy(arguments)
+                    report = evaluate_gate(
+                        root,
+                        arguments["id"],
+                        arguments["artifact_binding"],
+                        arguments["transition"],
+                        now=_collab_now(arguments.get("now")),
+                        seat_policy=seat_policy,
+                    )
+                    report["backup"] = verify_backup(root, backup_root, seat_policy=seat_policy)
+                    return _collab_json_result(req_id, report)
 
                 if name == "mesh_register":
                     url = arguments.get("url")
