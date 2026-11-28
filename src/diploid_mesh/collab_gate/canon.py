@@ -186,6 +186,30 @@ def sha256_manifest_v1(root: str | Path) -> str:
     return sha256_hex(b"".join(sorted(lines)))
 
 
+def canonical_posix_path(path: str | Path) -> str:
+    """Canonicalize user-supplied file input to the stored realpath spelling."""
+    return os.path.realpath(os.fspath(path))
+
+
+def file_digest_binding(path: str | Path) -> dict[str, str]:
+    """Construct a canonical file-digest binding for an existing regular file."""
+    canonical = canonical_posix_path(path)
+    file_path = Path(canonical)
+    if not file_path.is_file():
+        raise ValueError(f"file-digest target must be an existing regular file: {canonical}")
+    return {"kind": "file-digest", "path": canonical, "sha256": sha256_file(file_path)}
+
+
+def artifact_digest_binding(artifact_ref: str, path: str | Path, profile: str) -> dict[str, str]:
+    """Construct a canonical artifact-digest binding using a v0 digest profile."""
+    return {
+        "kind": "artifact-digest",
+        "artifact_ref": artifact_ref,
+        "digest_profile": profile,
+        "sha256": compute_digest(path, profile),
+    }
+
+
 def compute_digest(path: str | Path, profile: str) -> str:
     """Compute a supported v0 artifact digest."""
     if profile == "sha256-file-bytes":

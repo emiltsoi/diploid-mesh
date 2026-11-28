@@ -990,3 +990,29 @@ def test_seat_policy_rejects_non_pairwise_or_inconsistent_configuration() -> Non
             peer_seats=frozenset({"Seat-A", "seat-b"}),
             operator_seat="operator",
         )
+
+
+def test_file_digest_binding_helper_canonicalizes_input_spelling(tmp_path: Path) -> None:
+    from diploid_mesh.collab_gate.canon import file_digest_binding
+
+    artifact = tmp_path / "runbook.md"
+    artifact.write_text("runbook", encoding="utf-8")
+    link = tmp_path / "linked-runbook.md"
+    link.symlink_to(artifact)
+    binding = file_digest_binding(link)
+    assert binding["path"] == os.path.realpath(artifact)
+    assert binding["sha256"] == sha256_hex(b"runbook")
+
+
+def test_artifact_digest_binding_helper_uses_selected_profile(tmp_path: Path) -> None:
+    from diploid_mesh.collab_gate.canon import artifact_digest_binding
+
+    artifact = tmp_path / "bundle.txt"
+    artifact.write_text("bundle", encoding="utf-8")
+    binding = artifact_digest_binding("bundle", artifact, "sha256-file-bytes")
+    assert binding == {
+        "kind": "artifact-digest",
+        "artifact_ref": "bundle",
+        "digest_profile": "sha256-file-bytes",
+        "sha256": sha256_hex(b"bundle"),
+    }
