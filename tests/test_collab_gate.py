@@ -967,3 +967,26 @@ def test_lone_surrogate_string_is_degraded_not_a_fold_crash(tmp_path: Path) -> N
     lane.write_text(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
     result = evaluate(tmp_path)
     assert result["lane_health"] == "degraded"
+
+
+def test_seat_policy_rejects_non_pairwise_or_inconsistent_configuration() -> None:
+    from diploid_mesh.collab_gate.schema import SeatPolicy
+
+    with pytest.raises(ValueError, match="exactly two peer seats"):
+        SeatPolicy(
+            seats=frozenset({"seat-a", "operator"}),
+            peer_seats=frozenset({"seat-a"}),
+            operator_seat="operator",
+        )
+    with pytest.raises(ValueError, match="operator seat must be distinct"):
+        SeatPolicy(
+            seats=frozenset({"seat-a", "seat-b", "operator"}),
+            peer_seats=frozenset({"seat-a", "operator"}),
+            operator_seat="operator",
+        )
+    with pytest.raises(ValueError, match="lane-safe"):
+        SeatPolicy(
+            seats=frozenset({"Seat-A", "seat-b", "operator"}),
+            peer_seats=frozenset({"Seat-A", "seat-b"}),
+            operator_seat="operator",
+        )

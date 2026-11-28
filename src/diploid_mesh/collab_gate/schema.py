@@ -26,6 +26,9 @@ EVENT_TYPES = {
 }
 
 
+SEAT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
 @dataclass(frozen=True)
 class SeatPolicy:
     """Deployment-provided seat names for the otherwise generic gate tooling."""
@@ -33,6 +36,19 @@ class SeatPolicy:
     seats: frozenset[str]
     peer_seats: frozenset[str]
     operator_seat: str
+
+    def __post_init__(self) -> None:
+        if len(self.peer_seats) != 2:
+            raise ValueError("collab-gate v0 is pairwise and requires exactly two peer seats")
+        if not self.peer_seats <= self.seats:
+            raise ValueError("peer seats must be members of seats")
+        if self.operator_seat not in self.seats:
+            raise ValueError("operator seat must be a member of seats")
+        if self.operator_seat in self.peer_seats:
+            raise ValueError("operator seat must be distinct from peer seats")
+        invalid = sorted(seat for seat in self.seats if not SEAT_NAME_RE.fullmatch(seat))
+        if invalid:
+            raise ValueError(f"seat names must be lowercase lane-safe slugs: {invalid}")
 
 
 DEFAULT_SEAT_POLICY = SeatPolicy(
