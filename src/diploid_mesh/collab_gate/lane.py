@@ -172,8 +172,13 @@ def _parse_anchor_rows(data: bytes, seat: str) -> tuple[list[dict[str, Any]], li
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             errors.append(f"anchor row {seq}: not valid canonical JSON: {exc}")
         if row is not None:
-            if canonical_json_line(row) != raw:
-                errors.append(f"anchor row {seq}: not canonical serialization")
+            try:
+                canonical_row = canonical_json_line(row)
+            except (ValueError, UnicodeEncodeError) as exc:
+                errors.append(f"anchor row {seq}: not canonical JSON data: {exc}")
+            else:
+                if canonical_row != raw:
+                    errors.append(f"anchor row {seq}: not canonical serialization")
             row_errors = _anchor_row_errors(row, seat)
             errors.extend(f"anchor row {seq}: {error}" for error in row_errors)
             if row.get("previous_anchor_sha256") != expected_previous:
