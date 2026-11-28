@@ -948,3 +948,22 @@ def test_pass_missing_residual_risks_is_malformed(tmp_path: Path) -> None:
         lint_lanes(tmp_path, now=NOW + timedelta(minutes=30))["gates"][GATE_ID]["malformed_count"]
         == 1
     )
+
+
+def test_nonstandard_json_constant_is_corrupt_not_a_fold_crash(tmp_path: Path) -> None:
+    lane_dir = tmp_path / "lanes"
+    lane_dir.mkdir()
+    (lane_dir / "seat-a.jsonl").write_bytes(b"NaN\n")
+    result = evaluate(tmp_path)
+    assert result["lane_health"] == "corrupt"
+    assert result["satisfaction"] == "unknown"
+
+
+def test_lone_surrogate_string_is_degraded_not_a_fold_crash(tmp_path: Path) -> None:
+    write_lanes(tmp_path, {"seat-a": [declare()]})
+    lane = tmp_path / "lanes" / "seat-a.jsonl"
+    event = json.loads(lane.read_text().strip())
+    event["subject"] = "\ud800"
+    lane.write_text(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
+    result = evaluate(tmp_path)
+    assert result["lane_health"] == "degraded"

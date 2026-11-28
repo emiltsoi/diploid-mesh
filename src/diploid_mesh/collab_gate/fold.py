@@ -119,6 +119,10 @@ class LaneRead:
     lane_details: dict[str, dict[str, Any]]
 
 
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-standard JSON numeric constant {value}")
+
+
 def _read_lane_file(
     path: Path, seat: str, now: datetime, seat_policy: SeatPolicy
 ) -> tuple[list[StoredEvent], dict[str, Any]]:
@@ -146,7 +150,7 @@ def _read_lane_file(
         if text:
             payload_text = text.removesuffix("\n")
             try:
-                parsed = json.loads(payload_text)
+                parsed = json.loads(payload_text, parse_constant=_reject_json_constant)
             except ValueError as exc:
                 parse_error = f"line is not valid JSON: {exc}"
             else:
@@ -157,7 +161,13 @@ def _read_lane_file(
         if parse_error:
             corrupt = True
         if event is not None:
-            if canonical_json_line(event) != raw:
+            try:
+                canonical_line = canonical_json_line(event)
+            except (TypeError, ValueError, UnicodeEncodeError) as exc:
+                canonical_line = None
+                canonical_error = f"line cannot be canonically serialized: {exc}"
+                degraded = True
+            if canonical_line is not None and canonical_line != raw:
                 canonical_error = "line is not canonical JSON serialization"
                 degraded = True
             if event.get("lane_parent_sha") != expected_parent:
@@ -763,7 +773,7 @@ def evaluate_gate(
             "escalation_state": "none",
             "operator_state": "none",
             "closure_state": "open",
-            "satisfaction": "unsatisfied",
+            "satisfaction": "unknown" if lane_health == "corrupt" else "unsatisfied",
             "events": [],
         }
 
