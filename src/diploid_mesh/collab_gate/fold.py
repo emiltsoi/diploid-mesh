@@ -283,6 +283,8 @@ def classification_consistency_errors(values: dict[str, Any]) -> list[str]:
     red_lines = values.get("red_lines") if isinstance(values.get("red_lines"), list) else []
     if red_lines and not _nonempty_text(values.get("materiality")):
         errors.append("materiality is required when red_lines is non-empty")
+    if red_lines and involvement in {"alone", "notify", "consult"}:
+        errors.append("material red_lines cannot use involvement below counter-seat")
     if involvement in {"consult", "counter-seat", "joint"}:
         if parse_z_timestamp(values.get("respond_by")) is None:
             errors.append("respond_by is required as a UTC Z timestamp for this involvement")
@@ -672,7 +674,10 @@ def _satisfaction(
             return "satisfied"
         return "unsatisfied"
     if involvement == "joint":
-        if validation_state == "complete" or operator_state == "active-permit":
+        validation_satisfied = validation_state == "complete" and (
+            not red_lines or verdict_state == "passed"
+        )
+        if validation_satisfied or operator_state == "active-permit":
             return "satisfied"
         return "unsatisfied"
     return "unsatisfied"

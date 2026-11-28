@@ -70,9 +70,21 @@ def consult_declare(**overrides: Any) -> dict[str, Any]:
 def joint_declare(binding: dict[str, Any] | None = None, **overrides: Any) -> dict[str, Any]:
     event = declare(
         involvement="joint",
+        red_lines=[],
         artifact_binding=binding or git_binding(),
         timeout_mode="red-pause",
     )
+    event.pop("materiality", None)
+    event.update(overrides)
+    return event
+
+
+def joint_redline_declare(
+    binding: dict[str, Any] | None = None, **overrides: Any
+) -> dict[str, Any]:
+    event = joint_declare(binding)
+    event["red_lines"] = ["privacy"]
+    event["materiality"] = "privacy is materially affected"
     event.update(overrides)
     return event
 
@@ -738,7 +750,7 @@ def test_reclassify_cannot_launder_material_redline_into_yellow_proceed(tmp_path
 def test_validate_before_joint_reclassification_is_malformed(tmp_path: Path) -> None:
     early = validate("owner", "seat-a")
     early["ts"] = ts(5)
-    joint_reclassify = reclassify(minutes=8, changes={"involvement": "joint"})
+    joint_reclassify = reclassify(minutes=8, changes={"involvement": "joint", "red_lines": []})
     owner_validation = validate("owner", "seat-a")
     owner_validation["ts"] = ts(12)
     counter_validation = validate("counterparty", "seat-b")
@@ -1016,3 +1028,78 @@ def test_artifact_digest_binding_helper_uses_selected_profile(tmp_path: Path) ->
         "digest_profile": "sha256-file-bytes",
         "sha256": sha256_hex(b"bundle"),
     }
+
+
+@pytest.mark.parametrize("involvement", ["alone", "notify", "consult"])
+def test_red_line_declaration_below_counter_seat_is_malformed(
+    tmp_path: Path, involvement: str
+) -> None:
+    event = declare(involvement=involvement)
+    if involvement in {"alone", "notify"}:
+        event.pop("respond_by", None)
+        event.pop("timeout_mode", None)
+    write_lanes(tmp_path, {"seat-a": [event]})
+    result = evaluate(tmp_path)
+    assert result["declaration_validity"] == "malformed-not-a-gate"
+    assert result["satisfaction"] == "unsatisfied"
+
+
+def test_empty_red_line_consult_remains_valid_materiality_discovery(tmp_path: Path) -> None:
+    write_lanes(tmp_path, {"seat-a": [consult_declare()], "seat-b": [comment()]})
+    result = evaluate(tmp_path, binding=None)
+    assert result["declaration_validity"] == "valid"
+    assert result["satisfaction"] == "satisfied"
+
+
+def test_reclassify_to_consult_while_red_lines_remain_is_malformed(tmp_path: Path) -> None:
+    bad_reclassify = reclassify(minutes=6, changes={"involvement": "consult"})
+    write_lanes(tmp_path, {"seat-a": [declare(), bad_reclassify]})
+    lint = lint_lanes(tmp_path, now=NOW + timedelta(minutes=30))
+    assert lint["gates"][GATE_ID]["malformed_count"] == 1
+    assert any(
+        "below counter-seat" in error
+        for error in lint["gates"][GATE_ID]["malformed_events"][0]["errors"]
+    )
+
+
+def test_joint_red_lines_require_both_pass_and_complete_validation(tmp_path: Path) -> None:
+    write_lanes(
+        tmp_path,
+        {
+            "seat-a": [joint_redline_declare(), validate("owner", "seat-a")],
+            "seat-b": [validate("counterparty", "seat-b")],
+        },
+    )
+    result = evaluate(tmp_path)
+    assert result["validation_state"] == "complete"
+    assert result["verdict_state"] == "none"
+    assert result["satisfaction"] == "unsatisfied"
+
+
+def test_joint_red_line_pass_is_valid_and_completes_satisfaction(tmp_path: Path) -> None:
+    write_lanes(
+        tmp_path,
+        {
+            "seat-a": [joint_redline_declare(), validate("owner", "seat-a")],
+            "seat-b": [validate("counterparty", "seat-b"), review_pass()],
+        },
+    )
+    result = evaluate(tmp_path)
+    assert result["validation_state"] == "complete"
+    assert result["verdict_state"] == "passed"
+    assert result["satisfaction"] == "satisfied"
+    assert result["declaration_validity"] == "valid"
+
+
+def test_joint_empty_red_lines_keep_validation_only_satisfaction(tmp_path: Path) -> None:
+    write_lanes(
+        tmp_path,
+        {
+            "seat-a": [joint_declare(), validate("owner", "seat-a")],
+            "seat-b": [validate("counterparty", "seat-b")],
+        },
+    )
+    result = evaluate(tmp_path)
+    assert result["validation_state"] == "complete"
+    assert result["verdict_state"] == "none"
+    assert result["satisfaction"] == "satisfied"

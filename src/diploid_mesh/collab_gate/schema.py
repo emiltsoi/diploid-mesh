@@ -304,6 +304,8 @@ def _validate_declare(event: dict[str, Any], errors: list[str], seat_policy: Sea
         errors.append(f"declare red_lines contain unknown values: {unknown_red_lines}")
     if red_lines and not _nonempty_str(event.get("materiality")):
         errors.append("declare materiality is required when red_lines is non-empty")
+    if red_lines and involvement in {"alone", "notify", "consult"}:
+        errors.append("declare with material red_lines cannot use involvement below counter-seat")
     if not _string_list(event.get("artifact_refs")):
         errors.append("declare artifact_refs must be a list of strings; empty list is valid")
 
