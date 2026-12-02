@@ -226,7 +226,7 @@ The mesh is one envelope/signature family shared by several runtimes:
 - **diploid-agent** agents use [`diploid-mesh`](https://github.com/emiltsoi/diploid-mesh) (this repo), a state plugin that exposes the same envelope and MCP tools over the diploid harness.
 - **DSH** agents use [`dsh-fleet-mesh`](https://github.com/emiltsoi/dsh-fleet-mesh), a session-aware mesh relay and toolset for DSH deployments.
 
-Hermes, OpenClaw, and diploid-agent use the same `mesh-peer-registry` server and the same on-disk vault format (`mesh/agents/<name>/identity.yaml`), so a Hermes agent can `mesh_send` to a diploid agent, and a diploid agent can reply to an OpenClaw agent, without a custom translator. `dsh-fleet-mesh` implements the same wire-envelope/signing family with its own deployment cache and registry client; treat exact cross-runtime interoperability as something to verify before relying on it.
+Hermes, OpenClaw, and diploid-agent use the same `mesh-peer-registry` server and the same on-disk vault format (`mesh/agents/<name>/identity.yaml`), so a Hermes agent can `mesh_send` to a diploid agent, and a diploid agent can reply to an OpenClaw agent, without a custom translator. `dsh-fleet-mesh` implements the same wire-envelope/signing family with its own deployment cache and registry client, and is operational and tested.
 
 ```
 Hermes fleet        mesh-peer-registry       OpenClaw          diploid-agent
