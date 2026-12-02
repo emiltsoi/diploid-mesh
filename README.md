@@ -3,7 +3,17 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Bidirectional mesh integration for [diploid-agent](https://github.com/emiltsoi/diploid-agent). It makes a diploid-agent a full mesh peer, compatible with [hermes-mesh](https://github.com/emiltsoi/hermes-mesh) and [openclaw-mesh](https://github.com/emiltsoi/openclaw-mesh).
+## About
+
+`diploid-mesh` is the companion mesh-integration package for
+[`diploid-agent`](https://github.com/emiltsoi/diploid-agent). It makes a
+diploid-agent a full peer in the signed agent-to-agent mesh: receiving mesh
+webhooks as agent turns, exposing mesh MCP tools, enforcing reply semantics,
+and sharing peer discovery through the mesh vault and registry ecosystem.
+
+It is not a standalone registry, relay service, or credential/authentication
+layer. It is infrastructure for operators already running `diploid-agent` and
+the mesh peers they control.
 
 ## What it does
 
@@ -26,7 +36,7 @@ Bidirectional mesh integration for [diploid-agent](https://github.com/emiltsoi/d
 pip install diploid-mesh
 ```
 
-`diploid-mesh` requires `diploid-agent>=0.4.0` and `mesh-peer-registry>=0.1.7`.
+`diploid-mesh` requires `diploid-agent>=0.5.0` and `mesh-peer-registry>=0.1.8`.
 
 ### From source
 
@@ -209,13 +219,14 @@ python -m pytest -m fleet
 
 ## Cross-harness mesh
 
-The mesh is one protocol shared by three runtimes:
+The mesh is one envelope/signature family shared by several runtimes:
 
 - **Hermes** agents use [`hermes-mesh`](https://github.com/emiltsoi/hermes-mesh), which adds a `mesh` platform adapter and `mesh_send`/`mesh_list` tools.
 - **OpenClaw** agents use [`openclaw-mesh`](https://github.com/emiltsoi/openclaw-mesh), a plugin that receives `[mesh]` webhooks and injects them as agent turns.
 - **diploid-agent** agents use [`diploid-mesh`](https://github.com/emiltsoi/diploid-mesh) (this repo), a state plugin that exposes the same envelope and MCP tools over the diploid harness.
+- **DSH** agents use [`dsh-fleet-mesh`](https://github.com/emiltsoi/dsh-fleet-mesh), a session-aware mesh relay and toolset for DSH deployments.
 
-All three use the same `mesh-peer-registry` server and the same on-disk vault format (`mesh/agents/<name>/identity.yaml`), so a Hermes agent can `mesh_send` to a diploid agent, and a diploid agent can reply to an OpenClaw agent, without a custom translator.
+Hermes, OpenClaw, and diploid-agent use the same `mesh-peer-registry` server and the same on-disk vault format (`mesh/agents/<name>/identity.yaml`), so a Hermes agent can `mesh_send` to a diploid agent, and a diploid agent can reply to an OpenClaw agent, without a custom translator. `dsh-fleet-mesh` implements the same wire-envelope/signing family with its own deployment cache and registry client; treat exact cross-runtime interoperability as something to verify before relying on it.
 
 ```
 Hermes fleet        mesh-peer-registry       OpenClaw          diploid-agent
@@ -234,6 +245,7 @@ The registry is optional for loopback-only fleets — a shared file-based vault 
 - Mesh protocol / shared primitives: <https://github.com/emiltsoi/mesh-peer-registry>
 - Hermes gateway bridge: <https://github.com/emiltsoi/hermes-mesh>
 - OpenClaw bridge: <https://github.com/emiltsoi/openclaw-mesh>
+- DSH fleet bridge: <https://github.com/emiltsoi/dsh-fleet-mesh>
 
 ## License
 
