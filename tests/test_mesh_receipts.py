@@ -335,8 +335,13 @@ def test_latest_query_selects_latest_delivered(env) -> None:
     # C-8: a DSN appended LAST is never eligible for `latest`
     store.append(
         make_row(
-            message_id="dsn-9", target_agent=LOCAL, state=DELIVERED,
-            session=None, sender="peer", reply="no", kind=KIND_DSN,
+            message_id="dsn-9",
+            target_agent=LOCAL,
+            state=DELIVERED,
+            session=None,
+            sender="peer",
+            reply="no",
+            kind=KIND_DSN,
         )
     )
     headers, body = _query(sender_private=private, asker="peer", mid=None, latest=True)
@@ -445,10 +450,17 @@ def test_should_block_truth_table() -> None:
         is None
     )
     # V16 boundary: 899 blocks, 900 passes (age_s >= T decays)
-    assert should_block(reply="yes", action="do", ref=None, predecessor={**pred, "age_s": 899}, max_age_s=900)
+    assert should_block(
+        reply="yes", action="do", ref=None, predecessor={**pred, "age_s": 899}, max_age_s=900
+    )
     old = {**pred, "age_s": 901}
     assert should_block(reply="yes", action="do", ref=None, predecessor=old, max_age_s=900) is None
-    assert should_block(reply="yes", action="do", ref=None, predecessor={**pred, "age_s": 900}, max_age_s=900) is None
+    assert (
+        should_block(
+            reply="yes", action="do", ref=None, predecessor={**pred, "age_s": 900}, max_age_s=900
+        )
+        is None
+    )
 
 
 def test_send_blocked_returns_flat_refusal(tmp_path: Path) -> None:
@@ -491,8 +503,12 @@ def test_send_unknown_predecessor_proceeds(tmp_path: Path) -> None:
     # transport fails (no real peer) — but NOT via the receipt block
     assert result.error != "predecessor_unprocessed"
     assert result.predecessor == {
-        "message_id": None, "target_agent": "peer", "session": None,
-        "state": None, "age_s": None, "ambiguous": False,
+        "message_id": None,
+        "target_agent": "peer",
+        "session": None,
+        "state": None,
+        "age_s": None,
+        "ambiguous": False,
     }
 
 
