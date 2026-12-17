@@ -240,7 +240,7 @@ def test_swapped_from_header_401(env) -> None:
     """V7c: signed as peer, claims to be eve — the asker is bound into the
     signed string, so verification against eve's key fails."""
     mesh, store, private = env
-    epriv, epub = generate_keypair()
+    _, epub = generate_keypair()
     _register(mesh, "eve", epub)
     ts = str(time.time())
     body = json.dumps({"target_agent": LOCAL, "message_id": "m"}).encode()
