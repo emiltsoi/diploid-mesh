@@ -27,7 +27,7 @@ from mesh_core.registry import RegistryClient
 from mesh_core.threads import is_closed
 from mesh_core.threads import record as record_thread_close
 
-from diploid_mesh import open_threads
+from diploid_mesh import open_threads, receipts
 from diploid_mesh.config import DiploidMeshConfig
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,7 @@ class MeshSendResult(DeliveryResult):
 
     journal_delivery_state: str | None = None
     claim_thread_id: str | None = None
+    predecessor: dict | None = None
 
 
 def _is_telegram_chat_id(chat_id: str | None) -> bool:
@@ -214,6 +215,72 @@ class DiploidMesh:
                 return peer.get("url"), peer.get("allow_loopback", False)
         return None, False
 
+    def _query_predecessor(
+        self,
+        recipient: str,
+        target_url: str,
+        *,
+        allow_loopback: bool,
+        timeout_s: float,
+    ) -> dict | None:
+        """Signed POST to the peer's ``/mesh/receipt`` — the ``latest`` query (A7).
+
+        1.5 s budget, zero retries. Returns the parsed answer dict for a
+        ``state`` answer, else ``None`` (absent/unknown — both pass the
+        block; 400/401/403 log an auth/misconfig alert per A6.3 sender-side).
+        """
+        import urllib.error
+
+        from mesh_core.delivery import _pinned_request, _resolve_target_url
+
+        url = receipts.receipt_url_for(target_url)
+        try:
+            body, headers = receipts.build_receipt_query(
+                private_key_pem=self.private_key,
+                asker=self.core_config.agent_name,
+                target_agent=recipient,
+            )
+            url, resolved = _resolve_target_url(url, allow_loopback=allow_loopback)
+            data = _pinned_request(url, body, headers, timeout_s, allow_loopback, resolved)
+        except Exception as exc:  # noqa: BLE001 — all failures map to unknown
+            code = getattr(exc, "code", None)
+            if code in (400, 401, 403):
+                logger.warning(
+                    "[receipt] predecessor query to %s answered %s — "
+                    "auth/misconfiguration on the receipt endpoint",
+                    recipient,
+                    code,
+                )
+            elif isinstance(exc, urllib.error.HTTPError):
+                logger.info(
+                    "[receipt] predecessor query to %s got HTTP %s => unknown",
+                    recipient,
+                    code,
+                )
+            else:
+                logger.info(
+                    "[receipt] predecessor query to %s inconclusive: %s => unknown",
+                    recipient,
+                    exc,
+                )
+            return None
+        try:
+            answer = json.loads(data.decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            logger.info("[receipt] predecessor query to %s: unreadable body", recipient)
+            return None
+        if not isinstance(answer, dict) or answer.get("protocol") != receipts.PROTOCOL:
+            # Unrecognised protocol => unknown (V18/A9).
+            logger.info(
+                "[receipt] predecessor query to %s: protocol %r unrecognised",
+                recipient,
+                answer.get("protocol") if isinstance(answer, dict) else None,
+            )
+            return None
+        if answer.get("answer") == "state":
+            return answer
+        return None
+
     def _sender_public_key(self, sender: str) -> str | None:
         identity = self.vault.get(sender)
         if identity and identity.public_key:
@@ -378,6 +445,44 @@ class DiploidMesh:
         )
         target_url, allow_loopback = self._resolve_target(recipient)
 
+        # receipt/1 (A7/A8): the predecessor query runs before ANY lease is
+        # taken — a refusal must leave no claimed lease or thread record.
+        predecessor_answer: dict | None = None
+        receipt_cfg = getattr(self.config.config, "receipt", None)
+        if target_url and getattr(receipt_cfg, "enabled", False):
+            predecessor_answer = self._query_predecessor(
+                recipient,
+                target_url,
+                allow_loopback=allow_loopback or self.core_config.allow_loopback,
+                timeout_s=float(getattr(receipt_cfg, "query_timeout_s", 1.5)),
+            )
+            max_age_s = float(getattr(receipt_cfg, "predecessor_block_max_age_s", 900))
+            blocked = receipts.should_block(
+                reply=reply,
+                action=action,
+                ref=ref,
+                predecessor=predecessor_answer,
+                max_age_s=max_age_s,
+            )
+            if blocked is not None:
+                age_s = float(blocked.get("age_s") or 0)
+                result = MeshSendResult(
+                    error="predecessor_unprocessed",
+                    detail={
+                        "target_agent": recipient,
+                        "message_id": blocked.get("message_id"),
+                        "state": blocked.get("state"),
+                        "session": blocked.get("session"),
+                        "age_s": blocked.get("age_s"),
+                        "retry_after_s": max(0, int(max_age_s - age_s)),
+                        "nothing_sent": True,
+                        "hint": ("her reply has not arrived — wait for it, or use another channel"),
+                    },
+                    journal_delivery_state="outbound-local-refused",
+                )
+                self._meter(agent=recipient, action=action, reply=reply, outcome="refused")
+                return result
+
         # Thread gate, send side: claim the pair locally so inbound replies
         # match it as thread traffic (an opener is never busy). Notices and
         # terminators make no claim. A claim minted by THIS send is released
@@ -464,6 +569,7 @@ class DiploidMesh:
             detail=transport_result.detail,
             journal_delivery_state=journal_delivery_state,
             claim_thread_id=(claim_entry or {}).get("thread_id"),
+            predecessor=receipts.predecessor_echo(predecessor_answer, target_agent=recipient),
         )
         self._meter(
             agent=recipient,

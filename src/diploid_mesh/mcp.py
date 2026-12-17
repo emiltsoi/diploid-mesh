@@ -657,8 +657,17 @@ class DiploidMeshMcpServer:
             },
             {
                 "name": "mesh_health",
-                "description": "Check mesh health: own key, peer count, registry reachability.",
-                "inputSchema": {"type": "object", "properties": {}},
+                "description": "Check mesh health: own key, peer count, registry reachability, receipt/1 status.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["status", "clear-receipt-failures"],
+                            "default": "status",
+                        }
+                    },
+                },
             },
         ]
 
@@ -771,18 +780,24 @@ class DiploidMeshMcpServer:
                     )
                     if result.error:
                         detail = getattr(result, "detail", None) or {}
-                        hint_detail = ""
+                        if result.error == "predecessor_unprocessed":
+                            # receipt/1 A8.1: surface the flat refusal object
+                            # verbatim — it IS the machine-readable answer.
+                            out = {"error": result.error}
+                            out.update(detail)
+                            return _tool_result(
+                                req_id, json.dumps(out, ensure_ascii=False), is_error=True
+                            )
+                        out = {"delivered": False, "error": result.error}
+                        if detail:
+                            out["detail"] = detail
                         if detail.get("reason") == "busy" and detail.get("retry_after"):
-                            hint_detail = (
-                                f" — {recipient} is busy on another thread until "
+                            out["note"] = (
+                                f"{recipient} is busy on another thread until "
                                 f"{detail['retry_after']}; retry after then"
                             )
-                        elif detail.get("reason"):
-                            hint_detail = f" — {detail['reason']}"
                         return _tool_result(
-                            req_id,
-                            f"Delivery failed: {result.error}{hint_detail}",
-                            is_error=True,
+                            req_id, json.dumps(out, ensure_ascii=False), is_error=True
                         )
                     self.tracker._record_outbound(
                         agent_name=self.mesh.core_config.agent_name,
@@ -803,12 +818,21 @@ class DiploidMeshMcpServer:
                         reply=reply,
                         msg_id=result.delivery_id or msg_id,
                     )
-                    out = f"Delivered: {result.delivery_id}"
+                    # receipt/1 A7: structured result carrying the
+                    # predecessor echo (nulls when absent/unknown).
+                    out = {
+                        "delivered": True,
+                        "delivery_id": result.delivery_id,
+                        "msg_id": msg_id,
+                    }
                     if ref:
-                        out = f"{out}\n\nThread ref: {ref}"
+                        out["ref"] = ref
+                    pred = getattr(result, "predecessor", None)
+                    if pred is not None:
+                        out["predecessor"] = pred
                     if hint:
-                        out = f"{out}\n\nNote: {hint}"
-                    return _tool_result(req_id, out)
+                        out["note"] = hint
+                    return _tool_result(req_id, json.dumps(out, ensure_ascii=False))
 
                 if name == "collab_gate_append":
                     root = _collab_configured_root(
@@ -934,6 +958,22 @@ class DiploidMeshMcpServer:
                     return _tool_result(req_id, json.dumps(result, indent=2))
 
                 if name == "mesh_health":
+                    action = arguments.get("action", "status")
+                    if action == "clear-receipt-failures":
+                        client = self.tracker._client_or_none()
+                        if client is None:
+                            return _tool_result(req_id, "No harness URL", is_error=True)
+                        resp = client.post(
+                            "/mesh/receipt/clear-failures",
+                            headers={"X-API-Key": self.tracker.api_key or ""},
+                        )
+                        if resp.status_code != 200:
+                            return _tool_result(
+                                req_id,
+                                f"Failed: {resp.status_code} {resp.text}",
+                                is_error=True,
+                            )
+                        return _tool_result(req_id, resp.text if resp.text else '{"ok":true}')
                     try:
                         build = importlib.metadata.version("diploid-mesh")
                     except importlib.metadata.PackageNotFoundError:
@@ -947,6 +987,31 @@ class DiploidMeshMcpServer:
                         f"Registry: {'configured' if self.mesh.registry else 'not configured'}\n"
                         f"Build: {build}"
                     )
+                    # receipt/1 status lives in the HARNESS process — the
+                    # store is written there; this stdio process cannot see
+                    # its in-memory failure floor. Proxy via the API.
+                    client = self.tracker._client_or_none()
+                    if client is None:
+                        text += "\nReceipt: unreachable (no harness URL)"
+                    else:
+                        try:
+                            resp = client.get(
+                                "/mesh/receipt/status",
+                                headers={"X-API-Key": self.tracker.api_key or ""},
+                                timeout=3.0,
+                            )
+                            if resp.status_code == 200:
+                                st = resp.json()
+                                text += (
+                                    f"\nReceipt: {st.get('protocol', 'off')} "
+                                    f"endpoint={st.get('endpoint', '-')} "
+                                    f"write_failures={st.get('receipt_write_failures', '?')} "
+                                    f"last_failure_at={st.get('last_failure_at', '-')}"
+                                )
+                            else:
+                                text += f"\nReceipt: unreachable (HTTP {resp.status_code})"
+                        except Exception as exc:  # noqa: BLE001
+                            text += f"\nReceipt: unreachable ({exc})"
                     return _tool_result(req_id, text)
 
                 return _error_response(req_id, f"Unknown tool: {name}")
@@ -1007,6 +1072,28 @@ def _mesh_config_from_env(harness_url: str = "") -> DiploidMeshConfig:
             pass
     if os.getenv("MESH_AUTO_JOIN"):
         mesh.auto_join = os.getenv("MESH_AUTO_JOIN", "").lower() in ("1", "true", "yes")
+
+    # receipt/1: the harness renders these MESH_RECEIPT_* env entries for the
+    # diploid-mesh server spec so the stdio subprocess sees the same config
+    # the YAML-described harness process uses.
+    from diploid_agent.config import MeshReceiptConfig
+
+    receipt = MeshReceiptConfig()
+    if os.getenv("MESH_RECEIPT_ENABLED"):
+        receipt.enabled = os.getenv("MESH_RECEIPT_ENABLED", "").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+    if os.getenv("MESH_RECEIPTS_DIR"):
+        receipt.receipts_dir = Path(os.getenv("MESH_RECEIPTS_DIR"))
+    if os.getenv("MESH_RECEIPT_BLOCK_MAX_AGE_S"):
+        receipt.predecessor_block_max_age_s = int(os.getenv("MESH_RECEIPT_BLOCK_MAX_AGE_S"))
+    if os.getenv("MESH_RECEIPT_QUERY_TIMEOUT_S"):
+        receipt.query_timeout_s = float(os.getenv("MESH_RECEIPT_QUERY_TIMEOUT_S"))
+    if os.getenv("MESH_RECEIPT_RATE_LIMIT_PER_MIN"):
+        receipt.rate_limit_per_minute = int(os.getenv("MESH_RECEIPT_RATE_LIMIT_PER_MIN"))
+    mesh.receipt = receipt
     return DiploidMeshConfig(mesh, harness_url=harness_url)
 
 

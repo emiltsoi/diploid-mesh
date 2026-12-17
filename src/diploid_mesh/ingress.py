@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 from diploid_agent.transport.ingress import IngressHandler
@@ -15,6 +16,14 @@ from diploid_mesh import open_threads
 from diploid_mesh.config import DiploidMeshConfig
 from diploid_mesh.core import DiploidMesh, GateRefusal, ReplaySeenError
 from diploid_mesh.history import append_event, make_event
+from diploid_mesh.receipts import (
+    KIND_DSN,
+    ReceiptHTTPError,
+    ReceiptRateLimiter,
+    get_store,
+    handle_receipt_query,
+    make_row,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +35,61 @@ class DiploidMeshIngress(IngressHandler):
         self.runtime = runtime
         self.config = DiploidMeshConfig(runtime.config.harness.mesh)
         self.mesh = DiploidMesh(self.config)
+        receipt_cfg = getattr(runtime.config.harness.mesh, "receipt", None)
+        self.receipt_enabled = bool(getattr(receipt_cfg, "enabled", False))
+        self.receipt_store = None
+        self._receipt_limiter = None
+        if self.receipt_enabled:
+            receipts_dir = getattr(receipt_cfg, "receipts_dir", None)
+            if receipts_dir is None:
+                receipts_dir = Path(runtime.sessions_root).parent / "mesh-receipts"
+            self.receipt_store = get_store(Path(receipts_dir), self.mesh.core_config.agent_name)
+            self._receipt_limiter = ReceiptRateLimiter(
+                getattr(receipt_cfg, "rate_limit_per_minute", 60)
+            )
+
+    async def _handle_receipt(self, request: Request, body: bytes) -> Response:
+        """POST /mesh/receipt — the receipt/1 query endpoint (SPEC A6)."""
+        if not self.receipt_enabled or self.receipt_store is None:
+            # A leaf without receipt/1 answers 404 => senders read unknown (A9).
+            return JSONResponse({"status": "not-found"}, status_code=404)
+        headers = {k.lower(): v for k, v in request.headers.items()}
+        try:
+            status, answer = await run_in_threadpool(
+                handle_receipt_query,
+                mesh=self.mesh,
+                store=self.receipt_store,
+                limiter=self._receipt_limiter,
+                headers=headers,
+                body=body,
+                local_agent=self.mesh.core_config.agent_name,
+            )
+            return JSONResponse(answer, status_code=status)
+        except ReceiptHTTPError as exc:
+            return JSONResponse({"error": exc.reason}, status_code=exc.status)
+        except Exception:
+            logger.exception("[diploid-mesh] receipt query failed")
+            return JSONResponse({"error": "internal error"}, status_code=500)
+
+    async def _write_delivered(self, envelope: Any, *, kind: str) -> None:
+        """receipt/1: append the ``delivered`` row before the 202 (A2/A3)."""
+        if self.receipt_store is None:
+            return
+        row = make_row(
+            message_id=envelope.msg_id,
+            target_agent=envelope.recipient,
+            state="delivered",
+            sender=envelope.sender,
+            reply=envelope.reply,
+            ref=envelope.ref,
+            kind=kind,
+        )
+        await run_in_threadpool(self.receipt_store.append, row)
 
     async def handle(self, request: Request) -> Response:
         body = await request.body()
+        if request.url.path.rstrip("/").endswith("/receipt"):
+            return await self._handle_receipt(request, body)
         headers = {k.lower(): v for k, v in request.headers.items()}
 
         try:
@@ -90,6 +151,7 @@ class DiploidMeshIngress(IngressHandler):
                     {"status": "error", "reason": "failed to record DSN"},
                     status_code=500,
                 )
+            await self._write_delivered(envelope, kind=KIND_DSN)
             self._journal_inbound(
                 mesh_payload,
                 chat_id,
@@ -160,6 +222,7 @@ class DiploidMeshIngress(IngressHandler):
                     {"status": "error", "reason": "wake enqueue failed"},
                     status_code=500,
                 )
+            await self._write_delivered(envelope, kind="message")
             self._journal_inbound(
                 mesh_payload,
                 chat_id,
@@ -212,6 +275,8 @@ class DiploidMeshIngress(IngressHandler):
                 {"status": "error", "reason": "wake enqueue failed"},
                 status_code=500,
             )
+
+        await self._write_delivered(envelope, kind="message")
 
         self._journal_inbound(
             mesh_payload,
