@@ -21,6 +21,7 @@ the mesh peers they control.
 - Wakes the diploid runtime with mesh context so the agent can reply.
 - Exposes MCP tools (`mesh_send`, `mesh_list`, `mesh_register`, `mesh_sync`, `mesh_publish`, `mesh_health`, `mesh_deregister`).
 - Enforces the mesh contract: replay windows, `THREAD_CLOSED`, DSN exemption, and `reply` semantics.
+- Implements `receipt/1` delivery receipts (Part A): an append-only per-agent receipt store, `POST /mesh/receipt` answering signed `latest`/`message_id` queries (`state`/`absent`/`unknown`, ordered 401→429→400→unknown-before-403→200), and a send-side predecessor block that refuses `mesh_send` while a `reply=yes` predecessor is unprocessed — with durable write-failure accounting so degraded stores answer `unknown` instead of lying.
 - Nudges and hard-caps `mesh_send` calls per ACP turn.
 - Strengthens prompt discipline with a top-of-prompt `SYSTEM — MESH REPLY RULE` CTA that commands the agent to use `mesh_send` and keep mesh traffic out of normal assistant text.
 - Mirrors sent mesh messages to Telegram as `System: [mesh] ...` notices when `harness.notifications.mesh_telegram_float` is enabled.
