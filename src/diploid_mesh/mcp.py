@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 from mesh_core.threads import is_closed
 
+from diploid_mesh import status
 from diploid_mesh._paths import safe_dir_name
 from diploid_mesh.collab_gate.fold import evaluate_gate, lint_lanes
 from diploid_mesh.collab_gate.lane import (
@@ -506,6 +507,24 @@ class DiploidMeshMcpServer:
                 "inputSchema": {"type": "object", "properties": {}},
             },
             {
+                "name": "mesh_status",
+                "description": (
+                    "Read-only family-roster liveness probe: signed receipt/1 "
+                    "latest query per registered peer, three-valued reach, "
+                    "per-peer error tag, capability flags, this seat's own last "
+                    "receipt state per peer, and provenance. Sends no message."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "names": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
+                    },
+                },
+            },
+            {
                 "name": "mesh_send",
                 "description": (
                     "Send a mesh message to another agent. Optional session selects "
@@ -716,6 +735,14 @@ class DiploidMeshMcpServer:
                     peers = self.mesh.list_peers()
                     text = json.dumps(
                         [{"name": p.name, "role": p.role, "url": p.url} for p in peers],
+                        indent=2,
+                    )
+                    return _tool_result(req_id, text)
+
+                if name == "mesh_status":
+                    text = json.dumps(
+                        status.build_status(self.mesh, arguments),
+                        ensure_ascii=False,
                         indent=2,
                     )
                     return _tool_result(req_id, text)

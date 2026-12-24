@@ -254,6 +254,69 @@ class ReceiptStore:
                 seen.append(sess)
         return seen
 
+    def activity(self) -> dict:
+        """Seat-level activity (WO-20261224-20, SPEC §A1): what this seat is ON.
+
+        Append order is truth — never ``at`` (receipt/1). A message whose LAST
+        row has ``kind == "dsn"`` is a notification, not an inbound message —
+        skipped entirely (parity with hermes-mesh 0.1.36 ``activity()``).
+
+          active         — ``turn_started`` beats ``delivered``: if any
+                           message's last row is turn_started, the newest of
+                           those by append order; only when none exists, the
+                           newest message whose last row is delivered.
+                           {message_id, from, state, at} or None (measured
+                           idle). A later-delivered queue item never displaces
+                           the message the turn is executing.
+          last_completed — the newest message whose last row is
+                           turn_completed (turn_aborted is NOT completed):
+                           {message_id, from, at} or None.
+
+        A crashed turn keeps ``active`` set — ``at`` is the staleness read,
+        never liveness.
+        """
+        last: dict[str, tuple[int, dict]] = {}
+        for pos, row in enumerate(self.iter_rows()):
+            mid = row.get("message_id")
+            if isinstance(mid, str) and mid:
+                last[mid] = (pos, row)
+
+        active_ts = None
+        active_ts_pos = -1
+        active_del = None
+        active_del_pos = -1
+        completed = None
+        completed_pos = -1
+        for mid, (pos, row) in last.items():
+            if row.get("kind") == KIND_DSN:
+                continue
+            state = row.get("state")
+            if state == TURN_STARTED and pos > active_ts_pos:
+                active_ts_pos = pos
+                active_ts = {
+                    "message_id": mid,
+                    "from": row.get("sender"),
+                    "state": state,
+                    "at": row.get("at"),
+                }
+            elif state == DELIVERED and pos > active_del_pos:
+                active_del_pos = pos
+                active_del = {
+                    "message_id": mid,
+                    "from": row.get("sender"),
+                    "state": state,
+                    "at": row.get("at"),
+                }
+            elif state == TURN_COMPLETED and pos > completed_pos:
+                completed_pos = pos
+                completed = {
+                    "message_id": mid,
+                    "from": row.get("sender"),
+                    "at": row.get("at"),
+                }
+        active = active_ts if active_ts is not None else active_del
+        return {"active": active, "last_completed": completed}
+
 
 _store_registry: dict[tuple[str, str], ReceiptStore] = {}
 _store_registry_lock = threading.Lock()
@@ -472,22 +535,32 @@ def answer_receipt_query(
             if selected is None:
                 ans = _base_answer(local_agent, failures, None)
                 ans["answer"] = "unknown" if failures > 0 else "absent"
-                return ans
-            mid = selected["message_id"]
-            rows = store.rows_for(mid)
-            latest = rows[-1]
-            delivered = store.delivered_row_for(mid)
-            # latest query: confirmed iff the DELIVERED row post-dates the
-            # last failure (A5.1), not the latest row.
-            if failures > 0 and unconfirmed((delivered or {}).get("at")):
-                return unknown_answer(mid)
-            return _state_answer(
-                store=store,
-                message_id=mid,
-                latest=latest,
-                delivered_at=(delivered or {}).get("at"),
-                base=_base_answer(local_agent, failures, mid),
-            )
+            else:
+                mid = selected["message_id"]
+                rows = store.rows_for(mid)
+                latest = rows[-1]
+                delivered = store.delivered_row_for(mid)
+                # latest query: confirmed iff the DELIVERED row post-dates the
+                # last failure (A5.1), not the latest row.
+                if failures > 0 and unconfirmed((delivered or {}).get("at")):
+                    ans = unknown_answer(mid)
+                else:
+                    ans = _state_answer(
+                        store=store,
+                        message_id=mid,
+                        latest=latest,
+                        delivered_at=(delivered or {}).get("at"),
+                        base=_base_answer(local_agent, failures, mid),
+                    )
+            # seat-activity (WO-20261224-20, SPEC §A3/A4): the per-SEAT slice
+            # rides every dict latest answer whose store can prove itself —
+            # state AND absent alike; ABSENT (never null) on unknown, where
+            # nothing is measured.
+            if ans.get("answer") != "unknown":
+                seat_activity = store.activity()
+                ans["active"] = seat_activity["active"]
+                ans["last_completed"] = seat_activity["last_completed"]
+            return ans
 
         mid = payload["message_id"]
         rows = store.rows_for(mid)
