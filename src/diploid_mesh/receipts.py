@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 
 PROTOCOL = "receipt/1"
 
+# standing/1 (WO-20261221-5, SPEC §A5 surface 2): the advert rides every dict
+# answer to the `latest` query — the surface a sender already reads on every
+# send. A sender adds about/claim/finding only when it sees this value (§A6).
+STANDING = "standing/1"
+
 # Row states (A3) and kinds (A2).
 DELIVERED = "delivered"
 TURN_STARTED = "turn_started"
@@ -560,6 +565,7 @@ def answer_receipt_query(
                 seat_activity = store.activity()
                 ans["active"] = seat_activity["active"]
                 ans["last_completed"] = seat_activity["last_completed"]
+            ans["standing"] = STANDING
             return ans
 
         mid = payload["message_id"]
@@ -584,7 +590,10 @@ def answer_receipt_query(
             base=_base_answer(local_agent, failures, mid),
         )
     except ReceiptStoreCorrupt:
-        return unknown_answer(payload.get("message_id"))
+        ans = unknown_answer(payload.get("message_id"))
+        if "latest" in payload:
+            ans["standing"] = STANDING
+        return ans
 
 
 def handle_receipt_query(

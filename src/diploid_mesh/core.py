@@ -23,11 +23,13 @@ from mesh_core import (
     parse_envelope,
     verify_message,
 )
+from mesh_core.envelope import validate_about, validate_claim
+from mesh_core.exceptions import EnvelopeError
 from mesh_core.registry import RegistryClient
 from mesh_core.threads import is_closed
 from mesh_core.threads import record as record_thread_close
 
-from diploid_mesh import open_threads, receipts
+from diploid_mesh import finding_budget, open_threads, receipts
 from diploid_mesh.config import DiploidMeshConfig
 
 logger = logging.getLogger(__name__)
@@ -277,7 +279,11 @@ class DiploidMesh:
                 answer.get("protocol") if isinstance(answer, dict) else None,
             )
             return None
-        if answer.get("answer") == "state":
+        if answer.get("answer") in ("state", "absent", "unknown"):
+            # standing/1 §A6: the carrier read needs the answer dict even when
+            # it is not a `state` answer — a peer that has never received from
+            # us answers `absent` yet still advertises `standing` there.
+            # `should_block`/`predecessor_echo` already gate on == "state".
             return answer
         return None
 
@@ -415,6 +421,24 @@ class DiploidMesh:
             vault_path=self.core_config.vault_path,
         )
 
+    def note_inbound_finding(self, envelope: MeshEnvelope) -> None:
+        """§A4.1 inbound half: an accepted inbound ``finding=1`` counts under
+        the same (unordered pair, path) key the outbound half uses — the count
+        is identical from either seat's view. A DSN never carries ``finding=1``
+        and never counts. Best-effort: a ledger write must never break a
+        delivered message.
+        """
+        if getattr(envelope, "finding", None) != "1":
+            return
+        about = getattr(envelope, "about", None)
+        path = about.rpartition("@")[0] if about else None
+        try:
+            finding_budget.record_finding(
+                envelope.sender, path, vault_path=self.core_config.vault_path
+            )
+        except Exception:
+            logger.exception("[diploid-mesh] inbound finding-budget record failed")
+
     def send(
         self,
         recipient: str,
@@ -426,28 +450,66 @@ class DiploidMesh:
         msg_id: str | None = None,
         session: str | None = None,
         from_session: str | None = None,
+        about: str | None = None,
+        claim: str | None = None,
+        finding: str | None = None,
+        finding_budget_reset: str | None = None,
     ) -> MeshSendResult:
         """Send a mesh message to `recipient`."""
         import uuid
 
         if msg_id is None:
             msg_id = str(uuid.uuid4())
-        envelope = MeshEnvelope(
-            sender=self.core_config.agent_name,
-            recipient=recipient,
-            msg_id=msg_id,
-            action=action,  # type: ignore[arg-type]
-            reply=reply,  # type: ignore[arg-type]
-            ref=ref,
-            session=session,
-            from_session=from_session,
-            body=body,
+
+        # standing/1 §A1–§A3: validate the reference args. An invalid
+        # about/claim is dropped — the message carries no token and degrades
+        # to the pair key (§A2/§A4.2); it is never a malformed envelope.
+        about_v: str | None = None
+        if isinstance(about, str) and about.strip():
+            try:
+                about_v = validate_about(about.strip())
+            except EnvelopeError as exc:
+                logger.warning("[diploid-mesh] dropping invalid about %r: %s", about, exc)
+        claim_v: str | None = None
+        if isinstance(claim, str) and claim.strip():
+            try:
+                claim_v = validate_claim(claim.strip())
+            except EnvelopeError as exc:
+                logger.warning("[diploid-mesh] dropping invalid claim %r: %s", claim, exc)
+        finding_wanted = (
+            finding is True or finding == 1 or (isinstance(finding, str) and finding.strip() == "1")
         )
+        if finding not in (None, "", False, 0) and not finding_wanted:
+            logger.warning(
+                "[diploid-mesh] finding=%r is not literal 1 — not a finding-class message",
+                finding,
+            )
+        # The §A4.2 key: the about's path part — sha ignored — or the pair alone.
+        finding_path = about_v.rpartition("@")[0] if about_v else None
+        finding_key = finding_budget.key_name(finding_path)
+        vault = self.core_config.vault_path
+
+        # §A4.3 reset — an explicit, recorded act: append the reset record and
+        # zero that key's count; the send then proceeds. A whitespace-only
+        # wo_id is NOT a reset.
+        reset_wo = finding_budget_reset.strip() if isinstance(finding_budget_reset, str) else ""
+        if reset_wo:
+            finding_budget.reset(recipient, finding_path, reset_wo, vault_path=vault)
+        elif finding_budget_reset not in (None, ""):
+            logger.warning(
+                "[diploid-mesh] finding_budget_reset=%r is not a non-empty WO id — ignored",
+                finding_budget_reset,
+            )
+
         target_url, allow_loopback = self._resolve_target(recipient)
 
         # receipt/1 (A7/A8): the predecessor query runs before ANY lease is
         # taken — a refusal must leave no claimed lease or thread record.
+        # The block itself is evaluated AFTER the §A4 budget check (hermes
+        # order): when both would refuse, the named budget refusal wins.
         predecessor_answer: dict | None = None
+        blocked: dict | None = None
+        block_max_age_s = 0.0
         receipt_cfg = getattr(self.config.config, "receipt", None)
         if target_url and getattr(receipt_cfg, "enabled", False):
             predecessor_answer = self._query_predecessor(
@@ -456,32 +518,72 @@ class DiploidMesh:
                 allow_loopback=allow_loopback or self.core_config.allow_loopback,
                 timeout_s=float(getattr(receipt_cfg, "query_timeout_s", 1.5)),
             )
-            max_age_s = float(getattr(receipt_cfg, "predecessor_block_max_age_s", 900))
+            block_max_age_s = float(getattr(receipt_cfg, "predecessor_block_max_age_s", 900))
             blocked = receipts.should_block(
                 reply=reply,
                 action=action,
                 ref=ref,
                 predecessor=predecessor_answer,
-                max_age_s=max_age_s,
+                max_age_s=block_max_age_s,
             )
-            if blocked is not None:
-                age_s = float(blocked.get("age_s") or 0)
+
+        # standing/1 §A6 version skew: the three tokens ride ONLY when the
+        # peer's pre-send `latest` answer advertises `standing/1`. Absent,
+        # unknown, or a different value => omit them (the message still goes).
+        standing = (
+            predecessor_answer.get("standing") if isinstance(predecessor_answer, dict) else None
+        )
+        carrier = standing == "standing/1"
+        eff_about = about_v if carrier else None
+        eff_claim = claim_v if carrier else None
+        eff_finding = "1" if (finding_wanted and carrier) else None
+
+        # §A4.1/A4.3 — the exchange budget, LOCAL and before delivery: 2
+        # finding-class messages per (unordered pair, path). Only a message
+        # that will actually CARRY finding=1 is finding-class — a token that
+        # never reaches the wire is neither checked nor counted. At the third
+        # the channel changes, not the outcome: the refusal is the prompt to
+        # a WO row, nothing is sent.
+        if eff_finding:
+            count = finding_budget.count_for(recipient, finding_path, vault_path=vault)
+            if count >= finding_budget.LIMIT:
                 result = MeshSendResult(
-                    error="predecessor_unprocessed",
+                    error="finding_budget_exhausted",
                     detail={
                         "target_agent": recipient,
-                        "message_id": blocked.get("message_id"),
-                        "state": blocked.get("state"),
-                        "session": blocked.get("session"),
-                        "age_s": blocked.get("age_s"),
-                        "retry_after_s": max(0, int(max_age_s - age_s)),
+                        "path": finding_path,
+                        "key": finding_key,
+                        "count": count,
+                        "limit": finding_budget.LIMIT,
                         "nothing_sent": True,
-                        "hint": ("her reply has not arrived — wait for it, or use another channel"),
+                        "hint": (
+                            "file a WO row about this path at the ledger door "
+                            "(:8892), then resend with finding_budget_reset=<WO id>"
+                        ),
                     },
                     journal_delivery_state="outbound-local-refused",
                 )
                 self._meter(agent=recipient, action=action, reply=reply, outcome="refused")
                 return result
+
+        if blocked is not None:
+            age_s = float(blocked.get("age_s") or 0)
+            result = MeshSendResult(
+                error="predecessor_unprocessed",
+                detail={
+                    "target_agent": recipient,
+                    "message_id": blocked.get("message_id"),
+                    "state": blocked.get("state"),
+                    "session": blocked.get("session"),
+                    "age_s": blocked.get("age_s"),
+                    "retry_after_s": max(0, int(block_max_age_s - age_s)),
+                    "nothing_sent": True,
+                    "hint": ("her reply has not arrived — wait for it, or use another channel"),
+                },
+                journal_delivery_state="outbound-local-refused",
+            )
+            self._meter(agent=recipient, action=action, reply=reply, outcome="refused")
+            return result
 
         # Thread gate, send side: claim the pair locally so inbound replies
         # match it as thread traffic (an opener is never busy). Notices and
@@ -539,6 +641,20 @@ class DiploidMesh:
             self._meter(agent=recipient, action=action, reply=reply, outcome="failed")
             return result
 
+        envelope = MeshEnvelope(
+            sender=self.core_config.agent_name,
+            recipient=recipient,
+            msg_id=msg_id,
+            action=action,  # type: ignore[arg-type]
+            reply=reply,  # type: ignore[arg-type]
+            ref=ref,
+            session=session,
+            from_session=from_session,
+            about=eff_about,
+            claim=eff_claim,
+            finding=eff_finding,
+            body=body,
+        )
         # Allow per-peer loopback override.
         transport_result = self.delivery.send(
             envelope,
@@ -578,6 +694,11 @@ class DiploidMesh:
             thread=(claim_entry or {}).get("thread_id"),
             outcome=outcome,
         )
+
+        if not result.error and eff_finding:
+            # §A4.1: accepted for delivery — the outbound half of the pair
+            # count. A refused or failed send never counts.
+            finding_budget.record_finding(recipient, finding_path, vault_path=vault)
 
         if result.error:
             if claim_created:

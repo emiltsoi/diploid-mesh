@@ -211,7 +211,7 @@ def test_mesh_send_handler_uses_inferred_ref_and_records_thread(tmp_path: Path) 
 
     send_spy: dict[str, Any] = {}
 
-    def fake_send(*, recipient, body, action, reply, ref, msg_id, session, from_session):
+    def fake_send(*, recipient, body, action, reply, ref, msg_id, session, from_session, **_extra):
         send_spy["kwargs"] = {
             "recipient": recipient,
             "body": body,
@@ -288,7 +288,7 @@ def test_mesh_send_on_reply_end_turn_starts_new_thread(tmp_path: Path) -> None:
 
     send_spy: dict[str, Any] = {}
 
-    def fake_send(*, recipient, body, action, reply, ref, msg_id, session, from_session):
+    def fake_send(*, recipient, body, action, reply, ref, msg_id, session, from_session, **_extra):
         send_spy["kwargs"] = {"recipient": recipient, "ref": ref, "msg_id": msg_id}
         return DeliveryResult(delivery_id="d-456")
 
@@ -319,7 +319,7 @@ def test_mesh_send_explicit_ref_passes_through(tmp_path: Path) -> None:
 
     send_spy: dict[str, Any] = {}
 
-    def fake_send(*, recipient, body, action, reply, ref, msg_id, session, from_session):
+    def fake_send(*, recipient, body, action, reply, ref, msg_id, session, from_session, **_extra):
         send_spy["kwargs"] = {"ref": ref}
         return DeliveryResult(delivery_id="d-789")
 

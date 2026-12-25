@@ -222,6 +222,9 @@ class DiploidMeshIngress(IngressHandler):
                     {"status": "error", "reason": "wake enqueue failed"},
                     status_code=500,
                 )
+            # standing/1 §A4.1 inbound half — an accepted finding=1 counts
+            # under the same (pair, path) key the sender's seat uses.
+            await run_in_threadpool(self.mesh.note_inbound_finding, envelope)
             await self._write_delivered(envelope, kind="message")
             self._journal_inbound(
                 mesh_payload,
@@ -276,6 +279,9 @@ class DiploidMeshIngress(IngressHandler):
                 status_code=500,
             )
 
+        # standing/1 §A4.1 inbound half — an accepted finding=1 counts under
+        # the same (pair, path) key the sender's seat uses.
+        await run_in_threadpool(self.mesh.note_inbound_finding, envelope)
         await self._write_delivered(envelope, kind="message")
 
         self._journal_inbound(

@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 from mesh_core.threads import is_closed
 
-from diploid_mesh import status
+from diploid_mesh import finding_budget, receipts, status
 from diploid_mesh._paths import safe_dir_name
 from diploid_mesh.collab_gate.fold import evaluate_gate, lint_lanes
 from diploid_mesh.collab_gate.lane import (
@@ -545,6 +545,38 @@ class DiploidMeshMcpServer:
                         "ref": {"type": "string"},
                         "session": {"type": "string"},
                         "from_session": {"type": "string"},
+                        "about": {
+                            "type": "string",
+                            "description": (
+                                "standing/1 §A2: <repo-relative path>@<64 lowercase hex sha256> "
+                                "— the object this message is about. Emitted only when the "
+                                "peer's latest receipt answer advertises standing=standing/1; "
+                                "otherwise omitted."
+                            ),
+                        },
+                        "claim": {
+                            "type": "string",
+                            "description": (
+                                "standing/1 §A3: C-<16 lowercase hex> claim id in "
+                                "fleet/registers/claims.jsonl. Emitted only when the peer "
+                                "advertises standing/1."
+                            ),
+                        },
+                        "finding": {
+                            "type": "string",
+                            "description": (
+                                'standing/1 §A4: literal "1" marks this a finding-class '
+                                "report; it counts against the exchange budget of 2 per "
+                                "(unordered pair, path)."
+                            ),
+                        },
+                        "finding_budget_reset": {
+                            "type": "string",
+                            "description": (
+                                "standing/1 §A4.3: a WO id (WO-YYYYMMDD-N) — records the reset "
+                                "of this send's budget key and zeroes its count."
+                            ),
+                        },
                     },
                     "required": ["agent", "message"],
                 },
@@ -676,13 +708,17 @@ class DiploidMeshMcpServer:
             },
             {
                 "name": "mesh_health",
-                "description": "Check mesh health: own key, peer count, registry reachability, receipt/1 status.",
+                "description": "Check mesh health: own key, peer count, registry reachability, receipt/1 status, standing/1 advert.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["status", "clear-receipt-failures"],
+                            "enum": [
+                                "status",
+                                "clear-receipt-failures",
+                                "clear-finding-budget-failures",
+                            ],
                             "default": "status",
                         }
                     },
@@ -779,6 +815,10 @@ class DiploidMeshMcpServer:
                             msg_id=msg_id,
                             session=session,
                             from_session=from_session,
+                            about=arguments.get("about"),
+                            claim=arguments.get("claim"),
+                            finding=arguments.get("finding"),
+                            finding_budget_reset=arguments.get("finding_budget_reset"),
                         )
                     except Exception as exc:
                         self._journal_outbound(
@@ -807,9 +847,13 @@ class DiploidMeshMcpServer:
                     )
                     if result.error:
                         detail = getattr(result, "detail", None) or {}
-                        if result.error == "predecessor_unprocessed":
-                            # receipt/1 A8.1: surface the flat refusal object
-                            # verbatim — it IS the machine-readable answer.
+                        if result.error in (
+                            "predecessor_unprocessed",
+                            "finding_budget_exhausted",
+                        ):
+                            # receipt/1 A8.1 + standing/1 §A4.3: surface the flat
+                            # refusal object verbatim — it IS the machine-readable
+                            # answer.
                             out = {"error": result.error}
                             out.update(detail)
                             return _tool_result(
@@ -986,6 +1030,18 @@ class DiploidMeshMcpServer:
 
                 if name == "mesh_health":
                     action = arguments.get("action", "status")
+                    if action == "clear-finding-budget-failures":
+                        # The budget ledger is a file the stdio process shares
+                        # with the harness — cleared here directly (unlike the
+                        # receipt store's in-harness floor).
+                        result = finding_budget.clear_write_failures(
+                            self.mesh.core_config.vault_path
+                        )
+                        fbcount, _fblast = finding_budget.write_failure_state(
+                            self.mesh.core_config.vault_path
+                        )
+                        result["finding_budget_write_failures"] = fbcount
+                        return _tool_result(req_id, json.dumps(result))
                     if action == "clear-receipt-failures":
                         client = self.tracker._client_or_none()
                         if client is None:
@@ -1007,12 +1063,17 @@ class DiploidMeshMcpServer:
                         from diploid_mesh import __version__
 
                         build = __version__
+                    fb_failures, _fb_last = finding_budget.write_failure_state(
+                        self.mesh.core_config.vault_path
+                    )
                     text = (
                         f"Agent: {self.mesh.core_config.agent_name}\n"
                         f"Public key: {self.mesh.public_key[:60]}...\n"
                         f"Local peers: {len(self.mesh.list_peers())}\n"
                         f"Registry: {'configured' if self.mesh.registry else 'not configured'}\n"
-                        f"Build: {build}"
+                        f"Build: {build}\n"
+                        f"Standing: {receipts.STANDING}\n"
+                        f"Finding-budget write failures: {fb_failures}"
                     )
                     # receipt/1 status lives in the HARNESS process — the
                     # store is written there; this stdio process cannot see
