@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diploid-mesh"
-version = "0.1.4"
+version = "0.1.5"
 description = "Mesh peer integration for diploid-agent — bidirectional agent-to-agent mesh communication."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.12"
 dependencies = [
     "diploid-agent>=0.5.0",
-    "mesh-peer-registry>=0.1.8",
+    "mesh-peer-registry>=0.1.13",
     "httpx>=0.27",
 ]
 classifiers = [
