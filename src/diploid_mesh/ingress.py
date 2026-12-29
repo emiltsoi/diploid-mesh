@@ -24,6 +24,7 @@ from diploid_mesh.receipts import (
     handle_receipt_query,
     make_row,
 )
+from diploid_mesh.thread_digest import record_closed_thread_digest
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +237,7 @@ class DiploidMeshIngress(IngressHandler):
                 is_dsn=False,
             )
             self.mesh.commit_terminator(envelope)
+            self._record_closed_digest(envelope, chat_id)
             return JSONResponse(
                 {"status": "accepted", "delivery_id": envelope.msg_id, "chat_id": chat_id},
                 status_code=202,
@@ -295,6 +297,7 @@ class DiploidMeshIngress(IngressHandler):
         # The terminator's close lands only once its wake exists — a close
         # must never outlive the message carrying it (N8, receive side).
         self.mesh.commit_terminator(envelope)
+        self._record_closed_digest(envelope, chat_id)
 
         # Flush-on-priority: this delivery was urgent enough to land now, so
         # the peer's parked digest fires on the next tick rather than waiting
@@ -350,6 +353,18 @@ class DiploidMeshIngress(IngressHandler):
             append_event(self.runtime.config.harness.sessions_root, chat_id, event)
         except Exception:
             logger.exception("[diploid-mesh] failed to journal inbound mesh event")
+
+    def _record_closed_digest(self, envelope: Any, chat_id: str) -> None:
+        """Best-effort closed-thread digest; a ledger failure must never
+        reject or delay delivered traffic (WO-20261221-3)."""
+        try:
+            record_closed_thread_digest(
+                envelope,
+                self.runtime.config.harness.sessions_root,
+                chat_id,
+            )
+        except Exception:
+            logger.exception("[diploid-mesh] closed-thread digest record failed")
 
     @staticmethod
     def _is_dsn_header(headers: dict[str, str]) -> bool:
