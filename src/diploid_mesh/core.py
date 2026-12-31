@@ -214,7 +214,9 @@ class DiploidMesh:
             except Exception:  # noqa
                 peer = None
             if peer:
-                return peer.get("url"), peer.get("allow_loopback", False)
+                if isinstance(peer, dict):
+                    return peer.get("url"), peer.get("allow_loopback", False)
+                return getattr(peer, "url", None), getattr(peer, "allow_loopback", False)
         return None, False
 
     def _query_predecessor(
@@ -297,7 +299,9 @@ class DiploidMesh:
             except Exception:  # noqa
                 peer = None
             if peer:
-                return peer.get("public_key")
+                if isinstance(peer, dict):
+                    return peer.get("public_key")
+                return getattr(peer, "public_key", None)
         return None
 
     def verify_request(self, headers: dict, body: bytes) -> MeshEnvelope:
