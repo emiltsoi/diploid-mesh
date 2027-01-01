@@ -45,6 +45,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = [
     "fleet: fleet interop suite (hermes-mesh <-> diploid-mesh dual-boot)",
 ]
