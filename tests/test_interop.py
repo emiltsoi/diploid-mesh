@@ -177,7 +177,7 @@ def test_send_mesh_message_to_diploid_agent(tmp_path: Path) -> None:
 
     try:
         # Build the sender DiploidMesh.
-        sender_config = _make_config(tmp_path, sender_name, 0, mesh_enabled=True)
+        sender_config = _make_config(tmp_path, sender_name, 1, mesh_enabled=True)
         sender_config.harness.mesh.vault_path = sender_vault
         sender_config.harness.mesh.private_key_path = tmp_path / f"{sender_name}.pem"
         sender = DiploidMesh(DiploidMeshConfig(sender_config.harness.mesh))
