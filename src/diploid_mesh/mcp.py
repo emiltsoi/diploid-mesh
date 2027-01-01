@@ -60,12 +60,14 @@ class MeshSendTracker:
         api_key: str | None,
         max_sends: int,
         max_message_in_turn_suggestion: int,
+        broker_token: str | None = None,
     ) -> None:
         self.chat_id = chat_id
         effective_url = harness_url or os.getenv("HARNESS_URL", "")
         self.harness_url = effective_url.rstrip("/") if effective_url else ""
         self.state_path = state_path
         self.api_key = api_key
+        self.broker_token = broker_token
         self.max_sends = max(0, max_sends)
         self.suggestion_threshold = max(0, max_message_in_turn_suggestion)
         self._client: httpx.Client | None = None
@@ -78,6 +80,24 @@ class MeshSendTracker:
         if self._client is None:
             self._client = httpx.Client(base_url=self.harness_url, timeout=5.0)
         return self._client
+
+    def _runtime_headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.broker_token:
+            headers["X-Broker-Token"] = self.broker_token
+        elif self.api_key:
+            headers["X-API-Key"] = self.api_key
+        return headers
+
+    def _notify_path(self) -> str:
+        if self.broker_token:
+            return f"/broker/mesh/notify/{self.chat_id}"
+        return f"/mesh/{self.chat_id}/notify"
+
+    def _turn_state_path(self) -> str:
+        if self.broker_token:
+            return f"/broker/mesh/turn-state/{self.chat_id}"
+        return f"/turn/{self.chat_id}"
 
     def notify_telegram(
         self,
@@ -96,12 +116,10 @@ class MeshSendTracker:
         client = self._client_or_none()
         if client is None:
             return
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["X-API-Key"] = self.api_key
+        headers = self._runtime_headers()
         try:
             client.post(
-                f"/mesh/{self.chat_id}/notify",
+                self._notify_path(),
                 json={
                     "sender": sender,
                     "recipient": recipient,
@@ -119,11 +137,9 @@ class MeshSendTracker:
         client = self._client_or_none()
         if client is None:
             return None
-        headers = {}
-        if self.api_key:
-            headers["X-API-Key"] = self.api_key
+        headers = self._runtime_headers()
         try:
-            resp = client.get(f"/turn/{self.chat_id}", params={"wait": "0"}, headers=headers)
+            resp = client.get(self._turn_state_path(), params={"wait": "0"}, headers=headers)
             if resp.status_code == 200:
                 return resp.json()
         except Exception:
@@ -327,6 +343,7 @@ class DiploidMeshMcpServer:
             harness_url=effective_harness,
             state_path=state_path,
             api_key=os.getenv("HARNESS_API_KEY"),
+            broker_token=os.getenv("DIPLOID_HARNESS_BROKER_TOKEN"),
             max_sends=int(os.getenv("MESH_MAX_SENDS_PER_TURN", "3")),
             max_message_in_turn_suggestion=int(
                 os.getenv("MESH_MAX_MESSAGE_IN_TURN_SUGGESTION", "2")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import respx
 from httpx import Response
@@ -111,3 +112,56 @@ def test_load_state_survives_huge_int(tmp_path: Path) -> None:
     state.write_text('{"n": ' + "9" * 5000 + "}")
     tracker = _tracker(state_path=state)
     assert tracker._load_state() == {}
+
+
+def test_tracker_broker_turn_state_uses_scoped_route_and_header(tmp_path: Path) -> None:
+    tracker = MeshSendTracker(
+        "mesh:test",
+        "http://harness",
+        tmp_path / "state.json",
+        "general-key",
+        3,
+        2,
+        broker_token="broker-token",
+    )
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {"chat_id": "mesh:test", "status": "idle", "start_time": None}
+    client = MagicMock()
+    client.get.return_value = response
+    tracker._client = client
+
+    assert tracker._turn_status()["status"] == "idle"
+    client.get.assert_called_once_with(
+        "/broker/mesh/turn-state/mesh:test",
+        params={"wait": "0"},
+        headers={"Content-Type": "application/json", "X-Broker-Token": "broker-token"},
+    )
+
+
+def test_tracker_broker_notify_uses_scoped_route_and_header(tmp_path: Path) -> None:
+    tracker = MeshSendTracker(
+        "chat-1",
+        "http://harness",
+        tmp_path / "state.json",
+        "general-key",
+        3,
+        2,
+        broker_token="broker-token",
+    )
+    client = MagicMock()
+    tracker._client = client
+
+    tracker.notify_telegram(
+        sender="theia",
+        recipient="peer-agent",
+        body="hello",
+        action="info",
+        reply="end",
+        msg_id="msg-1",
+    )
+
+    client.post.assert_called_once()
+    assert client.post.call_args.args[0] == "/broker/mesh/notify/chat-1"
+    assert client.post.call_args.kwargs["headers"]["X-Broker-Token"] == "broker-token"
+    assert "X-API-Key" not in client.post.call_args.kwargs["headers"]
